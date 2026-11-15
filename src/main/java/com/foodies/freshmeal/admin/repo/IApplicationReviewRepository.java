@@ -2,6 +2,7 @@
 package com.foodies.freshmeal.admin.repo;
 
 import com.foodies.freshmeal.admin.entity.ApplicationReviewEntity;
+import com.foodies.freshmeal.common.repository.base.IBaseRepository;
 import com.foodies.freshmeal.common.repository.base.IBaseRepositoryCustom;
 
 /**
@@ -23,6 +24,6 @@ import com.foodies.freshmeal.common.repository.base.IBaseRepositoryCustom;
  * @since 2.0
  */
 public interface IApplicationReviewRepository
-        extends IBaseRepositoryCustom<ApplicationReviewEntity, String>, IApplicationReviewRepositoryCustom {
+        extends IBaseRepository<ApplicationReviewEntity, String>, IApplicationReviewRepositoryCustom {
 
 }

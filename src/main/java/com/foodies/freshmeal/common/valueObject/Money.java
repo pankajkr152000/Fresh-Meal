@@ -141,7 +141,7 @@ public class Money implements Serializable {
      * @return a new Money instance
      * @deprecated Use {@link #of(BigDecimal)} instead.
      */
-    @Deprecated(since = "1.0", forRemoval = false)
+    // @Deprecated(since = "1.0", forRemoval = false)
     public static Money of(Double amount) {
 
         Objects.requireNonNull(amount, "Amount must not be null.");
@@ -247,7 +247,7 @@ public class Money implements Serializable {
      * @param money monetary value
      * @return double representation or 0.0 when null
      */
-    @Deprecated(since = "1.0", forRemoval = false)
+    // @Deprecated(since = "1.0", forRemoval = false)
     public static Double getDoubleValue(Money money) {
         return toBigDecimal(money).doubleValue();
     }
