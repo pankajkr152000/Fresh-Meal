@@ -9,7 +9,6 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
@@ -19,6 +18,7 @@ import com.foodies.freshmeal.admin.constants.AdminErrorConstants;
 import com.foodies.freshmeal.admin.constants.ApplicationReviewActionConstant;
 import com.foodies.freshmeal.admin.constants.ApplicationReviewConstants;
 import com.foodies.freshmeal.admin.constants.ApplicationStatusConstant;
+import com.foodies.freshmeal.admin.constants.ApplicationType;
 import com.foodies.freshmeal.admin.dto.ApplicationApprovalDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationCancellationDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationCorrectionRequestDTO;
@@ -126,6 +126,7 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
     public IServiceOutput<ApplicationReviewResponse> submitApplication(
             final IServiceInput<ApplicationSubmissionDTO> input) {
 
+        // 1. Validate the service input and resolve the authenticated context.
         if (input == null || input.getServiceContext() == null || input.getInput() == null) {
             throw new BusinessException(
                     AdminErrorConstants.APPLICATION_SUBMISSION_FAILED);
@@ -134,40 +135,13 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
         final IServiceContext context = input.getServiceContext();
         final ApplicationSubmissionDTO submission = input.getInput();
 
-        // ---------------------------------------------------------------------
-        // 1. Resolve authenticated applicant
-        // ---------------------------------------------------------------------
+        // 2. Resolve the applicant from the authenticated identity.
+        final String applicantUserNumber = resolveApplicantUserNumber(context);
 
-        final UserProfile userProfile = context.getUserProfile();
+        // 3. Validate the required submission references.
+        validateSubmissionReferences(submission);
 
-        if (userProfile == null
-                || userProfile.getUserNumber() == null
-                || userProfile.getUserNumber().isBlank()) {
-
-            LOGGER.warn("Application submission rejected because applicant identity is unavailable.");
-
-            throw new BusinessException(
-                    AdminErrorConstants.APPLICATION_SUBMISSION_FAILED);
-        }
-
-        final String applicantUserNumber = userProfile.getUserNumber();
-
-        // ---------------------------------------------------------------------
-        // 2. Validate required submission references
-        // ---------------------------------------------------------------------
-
-        if (submission.getApplicationType() == null
-                || isBlank(submission.getDomainEntityId())
-                || isBlank(submission.getDomainReferenceNumber())) {
-
-            throw new BusinessException(
-                    AdminErrorConstants.APPLICATION_SUBMISSION_FAILED);
-        }
-
-        // ---------------------------------------------------------------------
-        // 3. Validate previous application, when this is a reapplication
-        // ---------------------------------------------------------------------
-
+        // 4. Validate the previous application when this is a reapplication.
         final String previousApplicationNumber = normalizeOptionalValue(submission.getPreviousApplicationNumber());
 
         if (previousApplicationNumber != null) {
@@ -177,29 +151,12 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
                     submission.getApplicationType());
         }
 
-        // ---------------------------------------------------------------------
-        // 4. Preliminary active-application check
-        // ---------------------------------------------------------------------
-        // This is a fast, user-friendly check. It is not the concurrency
-        // guarantee; the partial unique MongoDB index provides that guarantee.
+        // 5. Perform the preliminary active-application check.
+        ensureNoActiveApplicationExists(
+                applicantUserNumber,
+                submission.getApplicationType());
 
-        final Query activeApplicationQuery = Query.query(
-                Criteria.where(ApplicationReviewConstants.FIELD_APPLICANT_USER_NUMBER)
-                        .is(applicantUserNumber)
-                        .and(ApplicationReviewConstants.FIELD_APPLICATION_TYPE)
-                        .is(submission.getApplicationType())
-                        .and(ApplicationReviewConstants.FIELD_IS_ACTIVE_APPLICATION)
-                        .is(true));
-
-        if (applicationReviewRepository.exists(activeApplicationQuery)) {
-            throw new BusinessException(
-                    AdminErrorConstants.ACTIVE_APPLICATION_ALREADY_EXISTS);
-        }
-
-        // ---------------------------------------------------------------------
-        // 5. Generate database and business identifiers
-        // ---------------------------------------------------------------------
-
+        // 6. Generate the database ID and business application number.
         final long sequence = databaseSequenceService.generateSequence(
                 context,
                 SequenceConstants.APPLICATION_REVIEW_SEQUENCE);
@@ -214,70 +171,24 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
                 SequenceConstants.APPLICATION_REVIEW_NUMBER_PATTERN,
                 sequence);
 
-        // ---------------------------------------------------------------------
-        // 6. Create initial application history
-        // ---------------------------------------------------------------------
-
+        // 7. Create the application entity with its initial review history.
         final LocalDateTime submittedAt = AppCalendar.getBusinessLocalDateTime();
 
-        final ApplicationReviewHistory initialHistory = ApplicationReviewHistory.create(
-                ApplicationReviewActionConstant.SUBMITTED,
+        final ApplicationReviewEntity application = createApplicationEntity(
+                submission,
                 applicantUserNumber,
-                submittedAt,
-                null);
+                previousApplicationNumber,
+                applicationId,
+                applicationNumber,
+                submittedAt);
 
-        // ---------------------------------------------------------------------
-        // 7. Create and populate application entity
-        // ---------------------------------------------------------------------
+        // 8. Persist the application.
+        // The partial unique index remains the concurrency safeguard.
+        // Unexpected duplicate-key violations are deliberately not translated
+        // into an active-application business error.
+        final ApplicationReviewEntity savedApplication = applicationReviewRepository.save(application);
 
-        final ApplicationReviewEntity application = (ApplicationReviewEntity) EntityFactory.createEntity(
-                EntityName.APPLICATION_REVIEW_ENTITY);
-
-        application.setId(applicationId);
-        application.setApplicationNumber(applicationNumber);
-        application.setApplicationType(submission.getApplicationType());
-        application.setApplicantUserNumber(applicantUserNumber);
-        application.setApplicationStatus(ApplicationStatusConstant.SUBMITTED);
-        application.setDomainEntityId(submission.getDomainEntityId().trim());
-        application.setDomainReferenceNumber(
-                submission.getDomainReferenceNumber().trim());
-        application.setPreviousApplicationNumber(previousApplicationNumber);
-        application.setSubmittedAt(submittedAt);
-        application.setActiveApplication(true);
-        application.setReviewHistory(
-                new ArrayList<>(List.of(initialHistory)));
-
-        // Populate the common audit fields inherited from ABaseEntity.
-        application.setCreatedAt(submittedAt);
-        application.setCreatedBy(applicantUserNumber);
-        application.setUpdatedAt(submittedAt);
-        application.setUpdatedBy(applicantUserNumber);
-
-        // ---------------------------------------------------------------------
-        // 8. Persist application
-        // ---------------------------------------------------------------------
-
-        final ApplicationReviewEntity savedApplication;
-
-        try {
-            savedApplication = applicationReviewRepository.save(application);
-        } catch (DuplicateKeyException exception) {
-
-            // The partial unique index protects against concurrent submissions.
-            LOGGER.warn(
-                    "Duplicate active application prevented. applicantUserNumber=[{}], "
-                            + "applicationType=[{}]",
-                    applicantUserNumber,
-                    submission.getApplicationType());
-
-            throw new BusinessException(
-                    AdminErrorConstants.ACTIVE_APPLICATION_ALREADY_EXISTS);
-        }
-
-        // ---------------------------------------------------------------------
-        // 9. Map saved entity to response
-        // ---------------------------------------------------------------------
-
+        // 9. Map the persisted application to the response.
         final ApplicationReviewResponse response = mapApplicationToResponse(savedApplication);
 
         LOGGER.info(
@@ -301,7 +212,7 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
     private void validatePreviousApplication(
             final String previousApplicationNumber,
             final String applicantUserNumber,
-            final com.foodies.freshmeal.admin.constants.ApplicationType requestedApplicationType) {
+            final ApplicationType requestedApplicationType) {
 
         final Query previousApplicationQuery = Query.query(
                 Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
@@ -395,6 +306,128 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
      */
     private String normalizeOptionalValue(final String value) {
         return isBlank(value) ? null : value.trim();
+    }
+
+    /**
+     * Resolves the authenticated applicant's user number from the service context.
+     *
+     * @param context authenticated service context
+     * @return authenticated applicant user number
+     */
+    private String resolveApplicantUserNumber(final IServiceContext context) {
+
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || userProfile.getUserNumber() == null
+                || userProfile.getUserNumber().isBlank()) {
+
+            LOGGER.warn(
+                    "Application submission rejected because applicant identity is unavailable.");
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_SUBMISSION_FAILED);
+        }
+
+        return userProfile.getUserNumber();
+    }
+
+    /**
+     * Validates the mandatory fields required to submit an application.
+     *
+     * @param submission application submission details
+     */
+    private void validateSubmissionReferences(
+            final ApplicationSubmissionDTO submission) {
+
+        if (submission.getApplicationType() == null
+                || isBlank(submission.getDomainEntityId())
+                || isBlank(submission.getDomainReferenceNumber())) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_SUBMISSION_FAILED);
+        }
+    }
+
+    /**
+     * Ensures that the applicant does not already have an active application
+     * of the requested type.
+     *
+     * <p>
+     * This check provides a user-friendly response for an existing application.
+     * It is not the concurrency guarantee; the partial unique MongoDB index
+     * provides that guarantee.
+     * </p>
+     *
+     * @param applicantUserNumber authenticated applicant user number
+     * @param applicationType     requested application type
+     */
+    private void ensureNoActiveApplicationExists(
+            final String applicantUserNumber,
+            final com.foodies.freshmeal.admin.constants.ApplicationType applicationType) {
+
+        final Query activeApplicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICANT_USER_NUMBER)
+                        .is(applicantUserNumber)
+                        .and(ApplicationReviewConstants.FIELD_APPLICATION_TYPE)
+                        .is(applicationType)
+                        .and(ApplicationReviewConstants.FIELD_IS_ACTIVE_APPLICATION)
+                        .is(true));
+
+        if (applicationReviewRepository.exists(activeApplicationQuery)) {
+            throw new BusinessException(
+                    AdminErrorConstants.ACTIVE_APPLICATION_ALREADY_EXISTS);
+        }
+    }
+
+    /**
+     * Creates and populates a new application-review entity.
+     *
+     * @param submission                validated application submission details
+     * @param applicantUserNumber       authenticated applicant user number
+     * @param previousApplicationNumber previous rejected application number, if any
+     * @param applicationId             generated database identifier
+     * @param applicationNumber         generated business application number
+     * @param submittedAt               application submission timestamp
+     * @return populated application-review entity
+     */
+    private ApplicationReviewEntity createApplicationEntity(
+            final ApplicationSubmissionDTO submission,
+            final String applicantUserNumber,
+            final String previousApplicationNumber,
+            final String applicationId,
+            final String applicationNumber,
+            final LocalDateTime submittedAt) {
+
+        final ApplicationReviewHistory initialHistory = ApplicationReviewHistory.create(
+                ApplicationReviewActionConstant.SUBMITTED,
+                applicantUserNumber,
+                submittedAt,
+                null);
+
+        final ApplicationReviewEntity application = (ApplicationReviewEntity) EntityFactory.createEntity(
+                EntityName.APPLICATION_REVIEW_ENTITY);
+
+        application.setId(applicationId);
+        application.setApplicationNumber(applicationNumber);
+        application.setApplicationType(submission.getApplicationType());
+        application.setApplicantUserNumber(applicantUserNumber);
+        application.setApplicationStatus(ApplicationStatusConstant.SUBMITTED);
+        application.setDomainEntityId(submission.getDomainEntityId().trim());
+        application.setDomainReferenceNumber(
+                submission.getDomainReferenceNumber().trim());
+        application.setPreviousApplicationNumber(previousApplicationNumber);
+        application.setSubmittedAt(submittedAt);
+        application.setActiveApplication(true);
+        application.setReviewHistory(new ArrayList<>(List.of(initialHistory)));
+
+        // Populate the common audit fields inherited from ABaseEntity.
+        application.setCreatedAt(submittedAt);
+        application.setCreatedBy(applicantUserNumber);
+        application.setUpdatedAt(submittedAt);
+        application.setUpdatedBy(applicantUserNumber);
+
+        return application;
     }
 
     // =========================================================================

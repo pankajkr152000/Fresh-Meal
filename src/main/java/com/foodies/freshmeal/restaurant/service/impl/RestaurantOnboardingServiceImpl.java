@@ -196,7 +196,8 @@ public class RestaurantOnboardingServiceImpl
         // Validate restaurant-owner role
         // ---------------------------------------------------------------------
 
-        validateRestaurantOwnerRole(userProfile);
+        // validateRestaurantOwnerRole(userProfile);
+        validateRestaurantApplicantRole(userProfile);
 
         // ---------------------------------------------------------------------
         // Extract registration data
@@ -418,7 +419,8 @@ public class RestaurantOnboardingServiceImpl
 
         final UserProfile userProfile = resolveAuthenticatedUser();
 
-        validateRestaurantOwnerRole(userProfile);
+        // validateRestaurantOwnerRole(userProfile);
+        validateRestaurantApplicantRole(userProfile);
 
         final Query restaurantQuery = new Query(
                 Criteria.where("ownerUserNumber").is(userProfile.getUserNumber()));
@@ -460,5 +462,33 @@ public class RestaurantOnboardingServiceImpl
                 restaurant.getRestaurantNumber(),
                 restaurant.getRestaurantName(),
                 onboardingStatus);
+    }
+
+    /**
+     * Validates whether the authenticated user can apply for restaurant onboarding.
+     *
+     * <p>
+     * Restaurant applicants may have the USER role before approval.
+     * Existing restaurant owners may also initiate another onboarding.
+     * </p>
+     *
+     * @param userProfile authenticated user profile
+     * @throws BusinessException when the user is not eligible
+     */
+    private void validateRestaurantApplicantRole(
+            final UserProfile userProfile) {
+
+        if (userProfile.getAuthorities() == null
+                || userProfile.getAuthorities().stream()
+                        .noneMatch(authority -> {
+                            final String role = authority.getAuthority();
+
+                            return ("ROLE_" + RoleType.USER.name()).equals(role)
+                                    || ("ROLE_" + RoleType.RESTAURANT_OWNER.name()).equals(role);
+                        })) {
+
+            throw new BusinessException(
+                    RestaurantErrorConstants.RESTAURANT_OPERATION_NOT_ALLOWED);
+        }
     }
 }
