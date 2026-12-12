@@ -1,5 +1,6 @@
 package com.foodies.freshmeal.user.service.impl;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -7,6 +8,7 @@ import java.util.Objects;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.foodies.freshmeal.common.constants.RepositoryConstants;
 import com.foodies.freshmeal.common.constants.RoleType;
@@ -40,6 +42,7 @@ import com.foodies.freshmeal.user.dto.UserRegistrationIdentityInput;
 import com.foodies.freshmeal.user.dto.UserRegistrationInputDTO;
 import com.foodies.freshmeal.user.dto.UserRequest;
 import com.foodies.freshmeal.user.dto.UserResponse;
+import com.foodies.freshmeal.user.dto.UserRoleAssignmentDTO;
 import com.foodies.freshmeal.user.dto.UsernameRequest;
 import com.foodies.freshmeal.user.entity.UserEntity;
 import com.foodies.freshmeal.user.repository.IUserRepository;
@@ -1198,6 +1201,130 @@ public class UserServiceImpl implements IUserService {
          * Persist the permanent user.
          */
         final UserEntity savedUserEntity = userRepository.save(userEntity);
+
+        return new ServiceOutput<>(savedUserEntity);
+    }
+
+    /**
+     * =============================================================================
+     * ASSIGN APPROVED ROLE
+     * =============================================================================
+     *
+     * <p>
+     * Assigns an elevated platform role to an existing user after successful
+     * Admin application approval.
+     * </p>
+     *
+     * <p>
+     * Only RESTAURANT_OWNER and DELIVERY_PARTNER roles are permitted.
+     * Existing roles are preserved, and repeated assignments are handled
+     * idempotently.
+     * </p>
+     *
+     * @param input service input containing the target user number and approved
+     *              role
+     * @return service output containing the updated UserEntity
+     */
+    @Override
+    @Transactional
+    public IServiceOutput<UserEntity> assignApprovedRole(final IServiceInput<UserRoleAssignmentDTO> input) {
+
+        // =========================================================================
+        // 1. Validate Input
+        // =========================================================================
+
+        if (input == null || input.getInput() == null) {
+
+            throw new BusinessException(UserErrorConstants.USER_INVALID);
+        }
+
+        final UserRoleAssignmentDTO assignmentDTO = input.getInput();
+
+        final String userNumber = assignmentDTO.getUserNumber();
+
+        final RoleType requestedRole = assignmentDTO.getRole();
+
+        if (!FreshMealUtilities.hasText(userNumber) || requestedRole == null) {
+
+            throw new BusinessException(UserErrorConstants.USER_INVALID);
+        }
+
+        // =========================================================================
+        // 2. Validate Requested Role
+        // =========================================================================
+
+        /*
+         * Elevated roles can only be granted through the approved application
+         * workflow.
+         *
+         * USER and ADMIN must never be granted through this operation.
+         */
+        if (requestedRole != RoleType.RESTAURANT_OWNER
+                && requestedRole != RoleType.DELIVERY_PARTNER) {
+
+            throw new BusinessException(UserErrorConstants.INVALID_USER_ROLE);
+        }
+
+        // =========================================================================
+        // 3. Load Existing User
+        // =========================================================================
+
+        final Query query = Query.query(
+                Criteria.where("userNumber").is(userNumber));
+
+        final UserEntity userEntity = userRepository.findOne(query)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        CommonErrorConstants.RESOURCE_NOT_FOUND));
+
+        // =========================================================================
+        // 4. Assign Approved Role
+        // =========================================================================
+
+        /*
+         * UserEntity.addRole() already prevents duplicate role assignments.
+         *
+         * If the role is already present, the operation returns successfully
+         * without modifying the entity or its audit information.
+         */
+        final boolean roleAdded = userEntity.addRole(requestedRole);
+
+        if (!roleAdded) {
+
+            return new ServiceOutput<>(userEntity);
+        }
+
+        // =========================================================================
+        // 5. Update Audit Information
+        // =========================================================================
+
+        final LocalDateTime now = AppCalendar.getBusinessLocalDateTime();
+
+        userEntity.setUpdatedAt(now);
+
+        /*
+         * Attribute the change to the authenticated Admin who approved
+         * the application.
+         */
+        if (input.getServiceContext() != null
+                && input.getServiceContext().getUserProfile() != null) {
+
+            userEntity.setUpdatedBy(
+                    input.getServiceContext().getUserProfile().getUserNumber());
+
+        } else {
+
+            userEntity.setUpdatedBy(RepositoryConstants.SYSTEM_USER);
+        }
+
+        // =========================================================================
+        // 6. Persist Updated User
+        // =========================================================================
+
+        final UserEntity savedUserEntity = userRepository.save(userEntity);
+
+        // =========================================================================
+        // 7. Return Result
+        // =========================================================================
 
         return new ServiceOutput<>(savedUserEntity);
     }

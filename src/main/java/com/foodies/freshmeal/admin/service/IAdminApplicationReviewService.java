@@ -3,11 +3,9 @@ package com.foodies.freshmeal.admin.service;
 
 import com.foodies.freshmeal.admin.dto.ApplicationApprovalDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationCancellationDTO;
-import com.foodies.freshmeal.admin.dto.ApplicationCorrectionRequestDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationDecisionDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationNumberRequestDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationRejectionDTO;
-import com.foodies.freshmeal.admin.dto.ApplicationResubmissionDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewPageResponse;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewResponse;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewSearchDTO;
@@ -87,8 +85,8 @@ public interface IAdminApplicationReviewService {
      * @param input correction request input
      * @return updated application details
      */
-    IServiceOutput<ApplicationReviewResponse> requestCorrections(
-            IServiceInput<ApplicationCorrectionRequestDTO> input);
+    // IServiceOutput<ApplicationReviewResponse> requestCorrections(
+    // IServiceInput<ApplicationCorrectionRequestDTO> input);
 
     /**
      * Resubmits an application after the applicant has completed the
@@ -101,8 +99,8 @@ public interface IAdminApplicationReviewService {
      * @param input application resubmission input
      * @return updated application details
      */
-    IServiceOutput<ApplicationReviewResponse> resubmitApplication(
-            IServiceInput<ApplicationResubmissionDTO> input);
+    // IServiceOutput<ApplicationReviewResponse> resubmitApplication(
+    // IServiceInput<ApplicationResubmissionDTO> input);
 
     // =========================================================================
     // Administrative Decisions

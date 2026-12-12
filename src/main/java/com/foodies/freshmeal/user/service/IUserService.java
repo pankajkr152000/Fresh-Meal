@@ -13,6 +13,7 @@ import com.foodies.freshmeal.user.dto.UserNumberRequest;
 import com.foodies.freshmeal.user.dto.UserRegistrationIdentityInput;
 import com.foodies.freshmeal.user.dto.UserRegistrationInputDTO;
 import com.foodies.freshmeal.user.dto.UserResponse;
+import com.foodies.freshmeal.user.dto.UserRoleAssignmentDTO;
 import com.foodies.freshmeal.user.dto.UsernameRequest;
 import com.foodies.freshmeal.user.entity.UserEntity;
 
@@ -316,5 +317,25 @@ public interface IUserService {
      * @return the newly created user
      */
     IServiceOutput<UserEntity> createEmailVerifiedUser(IServiceInput<EmailVerifiedUserCreationInput> input);
+
+    /**
+     * Assigns an elevated platform role to an existing user after
+     * successful Admin application approval.
+     *
+     * <p>
+     * Only RESTAURANT_OWNER and DELIVERY_PARTNER roles are permitted.
+     * The USER and ADMIN roles cannot be assigned through this operation.
+     * </p>
+     *
+     * <p>
+     * Existing user roles are preserved. An already assigned role must
+     * never be duplicated.
+     * </p>
+     *
+     * @param input service input containing the target user number and
+     *              approved role
+     * @return service output containing the updated UserEntity
+     */
+    IServiceOutput<UserEntity> assignApprovedRole(IServiceInput<UserRoleAssignmentDTO> input);
 
 }

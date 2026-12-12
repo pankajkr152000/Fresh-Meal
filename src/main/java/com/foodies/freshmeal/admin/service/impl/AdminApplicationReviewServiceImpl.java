@@ -21,11 +21,9 @@ import com.foodies.freshmeal.admin.constants.ApplicationStatusConstant;
 import com.foodies.freshmeal.admin.constants.ApplicationType;
 import com.foodies.freshmeal.admin.dto.ApplicationApprovalDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationCancellationDTO;
-import com.foodies.freshmeal.admin.dto.ApplicationCorrectionRequestDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationDecisionDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationNumberRequestDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationRejectionDTO;
-import com.foodies.freshmeal.admin.dto.ApplicationResubmissionDTO;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewHistoryResponse;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewPageResponse;
 import com.foodies.freshmeal.admin.dto.ApplicationReviewResponse;
@@ -559,123 +557,139 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
      * review. The application status and review history are updated atomically.
      * </p>
      */
-    @Override
-    @Transactional
-    public IServiceOutput<ApplicationReviewResponse> requestCorrections(
-            final IServiceInput<ApplicationCorrectionRequestDTO> input) {
+    // @Override
+    // @Transactional
+    // public IServiceOutput<ApplicationReviewResponse> requestCorrections(
+    // final IServiceInput<ApplicationCorrectionRequestDTO> input) {
 
-        if (input == null || input.getServiceContext() == null || input.getInput() == null) {
-            throw new BusinessException(
-                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
-        }
+    // if (input == null || input.getServiceContext() == null || input.getInput() ==
+    // null) {
+    // throw new BusinessException(
+    // AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+    // }
 
-        final IServiceContext context = input.getServiceContext();
-        final ApplicationCorrectionRequestDTO correctionRequest = input.getInput();
+    // final IServiceContext context = input.getServiceContext();
+    // final ApplicationCorrectionRequestDTO correctionRequest = input.getInput();
 
-        // Resolve the reviewer from the authenticated request context.
-        final UserProfile userProfile = context.getUserProfile();
+    // // Resolve the reviewer from the authenticated request context.
+    // final UserProfile userProfile = context.getUserProfile();
 
-        if (userProfile == null
-                || userProfile.getUserNumber() == null
-                || userProfile.getUserNumber().isBlank()) {
+    // if (userProfile == null
+    // || userProfile.getUserNumber() == null
+    // || userProfile.getUserNumber().isBlank()) {
 
-            LOGGER.warn("Correction request rejected because reviewer identity is unavailable.");
+    // LOGGER.warn("Correction request rejected because reviewer identity is
+    // unavailable.");
 
-            throw new BusinessException(
-                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
-        }
+    // throw new BusinessException(
+    // AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+    // }
 
-        final String reviewerUserNumber = userProfile.getUserNumber();
-        final String applicationNumber = normalizeOptionalValue(
-                correctionRequest.getApplicationNumber());
-        final String correctionInstructions = normalizeOptionalValue(
-                correctionRequest.getCorrectionInstructions());
+    // final String reviewerUserNumber = userProfile.getUserNumber();
+    // final String applicationNumber = normalizeOptionalValue(
+    // correctionRequest.getApplicationNumber());
+    // final String correctionInstructions = normalizeOptionalValue(
+    // correctionRequest.getCorrectionInstructions());
 
-        if (applicationNumber == null) {
-            throw new BusinessException(AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
-        }
+    // if (applicationNumber == null) {
+    // throw new
+    // BusinessException(AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+    // }
 
-        if (correctionInstructions == null) {
-            throw new BusinessException(
-                    AdminErrorConstants.APPLICATION_CORRECTION_INSTRUCTIONS_REQUIRED);
-        }
+    // if (correctionInstructions == null) {
+    // throw new BusinessException(
+    // AdminErrorConstants.APPLICATION_CORRECTION_INSTRUCTIONS_REQUIRED);
+    // }
 
-        /*
-         * Read the current state to return a meaningful error when the application
-         * is missing or is not eligible for a correction request. This read does
-         * not perform the status transition.
-         */
-        final Query applicationQuery = Query.query(
-                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
-                        .is(applicationNumber)
-                        .and(EntityFieldConstants.DELETED_FLAG)
-                        .is(RepositoryConstants.ACTIVE));
+    // /*
+    // * Read the current state to return a meaningful error when the application
+    // * is missing or is not eligible for a correction request. This read does
+    // * not perform the status transition.
+    // */
+    // final Query applicationQuery = Query.query(
+    // Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+    // .is(applicationNumber)
+    // .and(EntityFieldConstants.DELETED_FLAG)
+    // .is(RepositoryConstants.ACTIVE));
 
-        final ApplicationReviewEntity currentApplication = applicationReviewRepository
-                .findOne(applicationQuery)
-                .orElseThrow(() -> new BusinessException(
-                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+    // final ApplicationReviewEntity currentApplication =
+    // applicationReviewRepository
+    // .findOne(applicationQuery)
+    // .orElseThrow(() -> new BusinessException(
+    // AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
 
-        if (currentApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
-                || !currentApplication.isActiveApplication()) {
-            throw new BusinessException(
-                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
-        }
+    // if (currentApplication.getApplicationStatus() !=
+    // ApplicationStatusConstant.UNDER_REVIEW
+    // || !currentApplication.isActiveApplication()) {
+    // throw new BusinessException(
+    // AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+    // }
 
-        final LocalDateTime correctionRequestedAt = AppCalendar.getBusinessLocalDateTime();
+    // final LocalDateTime correctionRequestedAt =
+    // AppCalendar.getBusinessLocalDateTime();
 
-        final ApplicationReviewHistory reviewHistory = ApplicationReviewHistory.create(
-                ApplicationReviewActionConstant.CORRECTION_REQUESTED,
-                reviewerUserNumber,
-                correctionRequestedAt,
-                correctionInstructions);
+    // final ApplicationReviewHistory reviewHistory =
+    // ApplicationReviewHistory.create(
+    // ApplicationReviewActionConstant.CORRECTION_REQUESTED,
+    // reviewerUserNumber,
+    // correctionRequestedAt,
+    // correctionInstructions);
 
-        final ApplicationStatusTransitionDTO transitionDTO = new ApplicationStatusTransitionDTO();
-        transitionDTO.setApplicationNumber(applicationNumber);
-        transitionDTO.setExpectedStatus(ApplicationStatusConstant.UNDER_REVIEW);
-        transitionDTO.setTargetStatus(ApplicationStatusConstant.NEEDS_CORRECTION);
-        transitionDTO.setReviewHistory(reviewHistory);
+    // final ApplicationStatusTransitionDTO transitionDTO = new
+    // ApplicationStatusTransitionDTO();
+    // transitionDTO.setApplicationNumber(applicationNumber);
+    // transitionDTO.setExpectedStatus(ApplicationStatusConstant.UNDER_REVIEW);
+    // transitionDTO.setTargetStatus(ApplicationStatusConstant.NEEDS_CORRECTION);
+    // transitionDTO.setReviewHistory(reviewHistory);
 
-        final ApplicationReviewEntity updatedApplication = applicationReviewRepository
-                .transitionStatus(transitionDTO)
-                .orElseGet(() -> {
+    // final ApplicationReviewEntity updatedApplication =
+    // applicationReviewRepository
+    // .transitionStatus(transitionDTO)
+    // .orElseGet(() -> {
 
-                    /*
-                     * Another operation may have changed the application after the
-                     * initial read. Re-read for error classification only; never
-                     * perform a read-modify-save transition here.
-                     */
-                    final ApplicationReviewEntity latestApplication = applicationReviewRepository
-                            .findOne(applicationQuery)
-                            .orElseThrow(() -> new BusinessException(
-                                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+    // /*
+    // * Another operation may have changed the application after the
+    // * initial read. Re-read for error classification only; never
+    // * perform a read-modify-save transition here.
+    // */
+    // final ApplicationReviewEntity latestApplication = applicationReviewRepository
+    // .findOne(applicationQuery)
+    // .orElseThrow(() -> new BusinessException(
+    // AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
 
-                    if (latestApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
-                            || !latestApplication.isActiveApplication()) {
+    // if (latestApplication.getApplicationStatus() !=
+    // ApplicationStatusConstant.UNDER_REVIEW
+    // || !latestApplication.isActiveApplication()) {
 
-                        throw new BusinessException(
-                                AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
-                    }
+    // throw new BusinessException(
+    // AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+    // }
 
-                    throw new BusinessException(
-                            AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
-                });
+    // throw new BusinessException(
+    // AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
+    // });
 
-        final ApplicationReviewResponse response = mapApplicationToResponse(updatedApplication);
+    // final ApplicationReviewResponse response =
+    // mapApplicationToResponse(updatedApplication);
 
-        LOGGER.info(
-                "Application correction requested. applicationNumber=[{}], reviewerUserNumber=[{}]",
-                updatedApplication.getApplicationNumber(),
-                reviewerUserNumber);
+    // LOGGER.info(
+    // "Application correction requested. applicationNumber=[{}],
+    // reviewerUserNumber=[{}]",
+    // updatedApplication.getApplicationNumber(),
+    // reviewerUserNumber);
 
-        return new ServiceOutput<>(response);
-    }
+    // return new ServiceOutput<>(response);
+    // }
 
-    @Override
-    public IServiceOutput<ApplicationReviewResponse> resubmitApplication(
-            final IServiceInput<ApplicationResubmissionDTO> input) {
-        throw new UnsupportedOperationException("resubmitApplication() is not implemented yet.");
-    }
+    /*
+     * @Override
+     * public IServiceOutput<ApplicationReviewResponse> resubmitApplication(
+     * final IServiceInput<ApplicationResubmissionDTO> input) {
+     * throw new
+     * UnsupportedOperationException("resubmitApplication() is not implemented yet."
+     * );
+     * }
+     */
 
     @Override
     public IServiceOutput<ApplicationReviewResponse> approveApplication(

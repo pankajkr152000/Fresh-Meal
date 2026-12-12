@@ -364,8 +364,7 @@ public class RestaurantOnboardingServiceImpl
                 || userProfile.getUserNumber() == null
                 || userProfile.getUserNumber().isBlank()) {
 
-            throw new BusinessException(
-                    RestaurantErrorConstants.RESTAURANT_OPERATION_NOT_ALLOWED);
+            throw new BusinessException(RestaurantErrorConstants.RESTAURANT_OPERATION_NOT_ALLOWED);
         }
 
         return userProfile;
@@ -383,8 +382,7 @@ public class RestaurantOnboardingServiceImpl
      *
      * @throws BusinessException when the required role is missing
      */
-    private void validateRestaurantOwnerRole(
-            final UserProfile userProfile) {
+    private void validateRestaurantOwnerRole(final UserProfile userProfile) {
 
         final boolean restaurantOwner = userProfile.getAuthorities()
                 .stream()
@@ -413,9 +411,7 @@ public class RestaurantOnboardingServiceImpl
     public IServiceOutput<List<RestaurantOnboardingStatusDTO>> getOnboardingStatuses(
             final IServiceInput<Void> input) {
 
-        Objects.requireNonNull(
-                input,
-                "Restaurant onboarding status service input must not be null.");
+        Objects.requireNonNull(input, "Restaurant onboarding status service input must not be null.");
 
         final UserProfile userProfile = resolveAuthenticatedUser();
 
@@ -431,8 +427,7 @@ public class RestaurantOnboardingServiceImpl
                 .map(this::toOnboardingStatus)
                 .collect(Collectors.toList());
 
-        LOGGER.debug(
-                "Retrieved restaurant onboarding statuses. ownerUserNumber=[{}], restaurantCount=[{}]",
+        LOGGER.debug("Retrieved restaurant onboarding statuses. ownerUserNumber=[{}], restaurantCount=[{}]",
                 userProfile.getUserNumber(),
                 onboardingStatuses.size());
 
