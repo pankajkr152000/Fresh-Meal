@@ -37,6 +37,7 @@ import com.foodies.freshmeal.admin.service.IAdminApplicationReviewService;
 import com.foodies.freshmeal.admin.valueObject.ApplicationReviewHistory;
 import com.foodies.freshmeal.common.constants.EntityFieldConstants;
 import com.foodies.freshmeal.common.constants.RepositoryConstants;
+import com.foodies.freshmeal.common.constants.RoleType;
 import com.foodies.freshmeal.common.constants.SequenceConstants;
 import com.foodies.freshmeal.common.date.AppCalendar;
 import com.foodies.freshmeal.common.enums.EntityName;
@@ -45,9 +46,13 @@ import com.foodies.freshmeal.common.factory.EntityFactory;
 import com.foodies.freshmeal.common.io.service.IServiceContext;
 import com.foodies.freshmeal.common.io.service.IServiceInput;
 import com.foodies.freshmeal.common.io.service.IServiceOutput;
+import com.foodies.freshmeal.common.io.service.impl.ServiceInput;
 import com.foodies.freshmeal.common.io.service.impl.ServiceOutput;
 import com.foodies.freshmeal.common.sequence.service.IDatabaseSequenceService;
+import com.foodies.freshmeal.user.dto.UserRoleAssignmentDTO;
+import com.foodies.freshmeal.user.entity.UserEntity;
 import com.foodies.freshmeal.user.entity.UserProfile;
+import com.foodies.freshmeal.user.service.IUserService;
 
 /**
  * ============================================================================
@@ -86,6 +91,8 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
      */
     private final IDatabaseSequenceService databaseSequenceService;
 
+    private final IUserService userService;
+
     /**
      * Creates the Admin application-review service.
      *
@@ -94,7 +101,7 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
      */
     public AdminApplicationReviewServiceImpl(
             final IApplicationReviewRepository applicationReviewRepository,
-            final IDatabaseSequenceService databaseSequenceService) {
+            final IDatabaseSequenceService databaseSequenceService, final IUserService userService) {
 
         this.applicationReviewRepository = Objects.requireNonNull(
                 applicationReviewRepository,
@@ -103,6 +110,10 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
         this.databaseSequenceService = Objects.requireNonNull(
                 databaseSequenceService,
                 "Database sequence service must not be null.");
+
+        this.userService = Objects.requireNonNull(
+                userService,
+                "User service must not be null.");
     }
 
     // =========================================================================
@@ -691,34 +702,755 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
      * }
      */
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Approves an application currently under administrative review and grants
+     * the corresponding platform role to the applicant.
+     * </p>
+     *
+     * <p>
+     * Application approval and role assignment participate in the same
+     * transaction. If role assignment fails, the application approval must
+     * also roll back.
+     * </p>
+     */
     @Override
+    @Transactional
     public IServiceOutput<ApplicationReviewResponse> approveApplication(
             final IServiceInput<ApplicationApprovalDTO> input) {
-        throw new UnsupportedOperationException("approveApplication() is not implemented yet.");
+
+        if (input == null || input.getServiceContext() == null || input.getInput() == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationApprovalDTO approvalDTO = input.getInput();
+
+        // Resolve the approving Admin from the authenticated request context.
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || userProfile.getUserNumber() == null
+                || userProfile.getUserNumber().isBlank()) {
+
+            LOGGER.warn("Application approval rejected because reviewer identity is unavailable.");
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final String reviewerUserNumber = userProfile.getUserNumber();
+        final String applicationNumber = normalizeOptionalValue(
+                approvalDTO.getApplicationNumber());
+
+        if (applicationNumber == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        /*
+         * Read the current application to validate its existence and eligibility.
+         * The actual status transition remains an atomic repository operation.
+         */
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                        .is(applicationNumber)
+                        .and(EntityFieldConstants.DELETED_FLAG)
+                        .is(RepositoryConstants.ACTIVE));
+
+        final ApplicationReviewEntity currentApplication = applicationReviewRepository
+                .findOne(applicationQuery)
+                .orElseThrow(() -> new BusinessException(
+                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+        if (currentApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
+                || !currentApplication.isActiveApplication()) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        /*
+         * Resolve the platform role corresponding to the application type.
+         */
+        final RoleType approvedRole = switch (currentApplication.getApplicationType()) {
+
+            case RESTAURANT -> RoleType.RESTAURANT_OWNER;
+
+            case DELIVERY_PARTNER -> RoleType.DELIVERY_PARTNER;
+
+            default -> throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        };
+
+        final LocalDateTime approvedAt = AppCalendar.getBusinessLocalDateTime();
+
+        final String remarks = normalizeOptionalValue(
+                approvalDTO.getRemarks());
+
+        /*
+         * Create the approval history entry.
+         */
+        final ApplicationReviewHistory reviewHistory = ApplicationReviewHistory.create(
+                ApplicationReviewActionConstant.APPROVED,
+                reviewerUserNumber,
+                approvedAt,
+                remarks);
+
+        /*
+         * Atomically transition the application from UNDER_REVIEW to APPROVED.
+         */
+        final ApplicationStatusTransitionDTO transitionDTO = new ApplicationStatusTransitionDTO();
+
+        transitionDTO.setApplicationNumber(applicationNumber);
+        transitionDTO.setExpectedStatus(ApplicationStatusConstant.UNDER_REVIEW);
+        transitionDTO.setTargetStatus(ApplicationStatusConstant.APPROVED);
+        transitionDTO.setReviewHistory(reviewHistory);
+
+        final ApplicationReviewEntity updatedApplication = applicationReviewRepository
+                .transitionStatus(transitionDTO)
+                .orElseGet(() -> {
+
+                    /*
+                     * Re-read only to classify the failed transition.
+                     * Never perform a read-modify-save status update here.
+                     */
+                    final ApplicationReviewEntity latestApplication = applicationReviewRepository
+                            .findOne(applicationQuery)
+                            .orElseThrow(() -> new BusinessException(
+                                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+                    if (latestApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
+                            || !latestApplication.isActiveApplication()) {
+
+                        throw new BusinessException(
+                                AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+                    }
+
+                    throw new BusinessException(
+                            AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
+                });
+
+        /*
+         * Grant the approved role to the applicant.
+         *
+         * The applicant is the target user. The service context identifies
+         * the Admin performing the approval and is used for audit information.
+         */
+        final UserRoleAssignmentDTO roleAssignmentDTO = new UserRoleAssignmentDTO();
+
+        roleAssignmentDTO.setUserNumber(updatedApplication.getApplicantUserNumber());
+        roleAssignmentDTO.setRole(approvedRole);
+
+        userService.assignApprovedRole(
+                new ServiceInput<>(roleAssignmentDTO, context));
+
+        final ApplicationReviewResponse response = mapApplicationToResponse(
+                updatedApplication);
+
+        LOGGER.info(
+                "Application approved successfully. applicationNumber=[{}], applicantUserNumber=[{}], reviewerUserNumber=[{}], role=[{}]",
+                updatedApplication.getApplicationNumber(),
+                updatedApplication.getApplicantUserNumber(),
+                reviewerUserNumber,
+                approvedRole);
+
+        return new ServiceOutput<>(response);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Rejects an application currently under administrative review.
+     * The rejection reason, reviewer identity and decision timestamp
+     * are recorded in the application review history.
+     * </p>
+     *
+     * <p>
+     * The application status transition is performed atomically through
+     * the repository to prevent concurrent decisions.
+     * </p>
+     */
     @Override
+    @Transactional
     public IServiceOutput<ApplicationReviewResponse> rejectApplication(
             final IServiceInput<ApplicationRejectionDTO> input) {
-        throw new UnsupportedOperationException("rejectApplication() is not implemented yet.");
+
+        // ---------------------------------------------------------------------
+        // 1. Validate service input
+        // ---------------------------------------------------------------------
+
+        if (input == null
+                || input.getServiceContext() == null
+                || input.getInput() == null) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationRejectionDTO rejectionDTO = input.getInput();
+
+        // ---------------------------------------------------------------------
+        // 2. Resolve the authenticated Admin identity
+        // ---------------------------------------------------------------------
+
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || userProfile.getUserNumber() == null
+                || userProfile.getUserNumber().isBlank()) {
+
+            LOGGER.warn(
+                    "Application rejection rejected because reviewer identity is unavailable.");
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final String reviewerUserNumber = userProfile.getUserNumber();
+
+        // ---------------------------------------------------------------------
+        // 3. Normalize and validate request fields
+        // ---------------------------------------------------------------------
+
+        final String applicationNumber = normalizeOptionalValue(
+                rejectionDTO.getApplicationNumber());
+
+        final String rejectionReason = normalizeOptionalValue(
+                rejectionDTO.getRejectionReason());
+
+        if (applicationNumber == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        if (rejectionReason == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REJECTION_REASON_REQUIRED);
+        }
+
+        // ---------------------------------------------------------------------
+        // 4. Retrieve the active application
+        // ---------------------------------------------------------------------
+
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                        .is(applicationNumber)
+                        .and(EntityFieldConstants.DELETED_FLAG)
+                        .is(RepositoryConstants.ACTIVE));
+
+        final ApplicationReviewEntity currentApplication = applicationReviewRepository
+                .findOne(applicationQuery)
+                .orElseThrow(() -> new BusinessException(
+                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+        // ---------------------------------------------------------------------
+        // 5. Validate application eligibility
+        // ---------------------------------------------------------------------
+
+        if (currentApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
+                || !currentApplication.isActiveApplication()) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        // ---------------------------------------------------------------------
+        // 6. Prepare rejection history
+        // ---------------------------------------------------------------------
+
+        final LocalDateTime rejectedAt = AppCalendar.getBusinessLocalDateTime();
+
+        final ApplicationReviewHistory reviewHistory = ApplicationReviewHistory.create(
+                ApplicationReviewActionConstant.REJECTED,
+                reviewerUserNumber,
+                rejectedAt,
+                rejectionReason);
+
+        // ---------------------------------------------------------------------
+        // 7. Atomically transition UNDER_REVIEW -> REJECTED
+        // ---------------------------------------------------------------------
+
+        final ApplicationStatusTransitionDTO transitionDTO = new ApplicationStatusTransitionDTO();
+
+        transitionDTO.setApplicationNumber(applicationNumber);
+        transitionDTO.setExpectedStatus(ApplicationStatusConstant.UNDER_REVIEW);
+        transitionDTO.setTargetStatus(ApplicationStatusConstant.REJECTED);
+        transitionDTO.setReviewHistory(reviewHistory);
+
+        final ApplicationReviewEntity updatedApplication = applicationReviewRepository
+                .transitionStatus(transitionDTO)
+                .orElseGet(() -> {
+
+                    /*
+                     * Re-read only to classify the failed transition.
+                     * Never perform a read-modify-save status update here.
+                     */
+                    final ApplicationReviewEntity latestApplication = applicationReviewRepository
+                            .findOne(applicationQuery)
+                            .orElseThrow(() -> new BusinessException(
+                                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+                    if (latestApplication.getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW
+                            || !latestApplication.isActiveApplication()) {
+
+                        throw new BusinessException(
+                                AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+                    }
+
+                    throw new BusinessException(
+                            AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
+                });
+
+        // ---------------------------------------------------------------------
+        // 8. Map updated application to response
+        // ---------------------------------------------------------------------
+
+        final ApplicationReviewResponse response = mapApplicationToResponse(updatedApplication);
+
+        // ---------------------------------------------------------------------
+        // 9. Log successful rejection
+        // ---------------------------------------------------------------------
+
+        LOGGER.info(
+                "Application rejected successfully. applicationNumber=[{}], "
+                        + "applicantUserNumber=[{}], reviewerUserNumber=[{}]",
+                updatedApplication.getApplicationNumber(),
+                updatedApplication.getApplicantUserNumber(),
+                reviewerUserNumber);
+
+        return new ServiceOutput<>(response);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Cancels an application before it reaches a terminal state. Cancellation
+     * can be initiated by an authorized Admin or by the System.
+     * </p>
+     *
+     * <p>
+     * System-initiated cancellation uses the configured system actor and does
+     * not require an authenticated service context.
+     * </p>
+     */
     @Override
+    @Transactional
     public IServiceOutput<ApplicationReviewResponse> cancelApplication(
             final IServiceInput<ApplicationCancellationDTO> input) {
-        throw new UnsupportedOperationException("cancelApplication() is not implemented yet.");
+
+        // 1. Validate the service input and cancellation request.
+        if (input == null || input.getInput() == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_CANCELLATION_NOT_ALLOWED);
+        }
+
+        final ApplicationCancellationDTO cancellationDTO = input.getInput();
+        final IServiceContext context = input.getServiceContext();
+
+        // 2. Resolve the cancellation actor.
+        final String performedByUserNumber;
+
+        if (context == null || context.getUserProfile() == null) {
+
+            performedByUserNumber = RepositoryConstants.SYSTEM_USER;
+
+        } else {
+
+            final UserProfile userProfile = context.getUserProfile();
+
+            if (isBlank(userProfile.getUserNumber())) {
+                throw new BusinessException(
+                        AdminErrorConstants.APPLICATION_CANCELLATION_NOT_ALLOWED);
+            }
+
+            performedByUserNumber = userProfile.getUserNumber();
+        }
+
+        // 3. Validate the application number.
+        final String applicationNumber = normalizeOptionalValue(
+                cancellationDTO.getApplicationNumber());
+
+        if (applicationNumber == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        // 4. Normalize the optional cancellation reason.
+        final String cancellationReason = normalizeOptionalValue(
+                cancellationDTO.getCancellationReason());
+
+        // 5. Retrieve the active application.
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                        .is(applicationNumber)
+                        .and(EntityFieldConstants.DELETED_FLAG)
+                        .is(RepositoryConstants.ACTIVE));
+
+        final ApplicationReviewEntity currentApplication = applicationReviewRepository
+                .findOne(applicationQuery)
+                .orElseThrow(() -> new BusinessException(
+                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+        // 6. Validate cancellation eligibility.
+        final ApplicationStatusConstant currentStatus = currentApplication.getApplicationStatus();
+
+        if (!currentApplication.isActiveApplication()
+                || (currentStatus != ApplicationStatusConstant.SUBMITTED
+                        && currentStatus != ApplicationStatusConstant.UNDER_REVIEW)) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_CANCELLATION_NOT_ALLOWED);
+        }
+
+        // 7. Create cancellation history.
+        final LocalDateTime cancelledAt = AppCalendar.getBusinessLocalDateTime();
+
+        final ApplicationReviewHistory reviewHistory = ApplicationReviewHistory.create(
+                ApplicationReviewActionConstant.CANCELLED,
+                performedByUserNumber,
+                cancelledAt,
+                cancellationReason);
+
+        // 8. Prepare the atomic status transition.
+        final ApplicationStatusTransitionDTO transitionDTO = new ApplicationStatusTransitionDTO();
+
+        transitionDTO.setApplicationNumber(applicationNumber);
+        transitionDTO.setExpectedStatus(currentStatus);
+        transitionDTO.setTargetStatus(ApplicationStatusConstant.CANCELLED);
+        transitionDTO.setReviewHistory(reviewHistory);
+
+        // 9. Perform the atomic transition.
+        final ApplicationReviewEntity updatedApplication = applicationReviewRepository
+                .transitionStatus(transitionDTO)
+                .orElseGet(() -> {
+
+                    /*
+                     * Re-read only to classify a failed transition.
+                     * Never perform a read-modify-save operation.
+                     */
+                    final ApplicationReviewEntity latestApplication = applicationReviewRepository
+                            .findOne(applicationQuery)
+                            .orElseThrow(() -> new BusinessException(
+                                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+                    if (!latestApplication.isActiveApplication()
+                            || (latestApplication.getApplicationStatus() != ApplicationStatusConstant.SUBMITTED
+                                    && latestApplication
+                                            .getApplicationStatus() != ApplicationStatusConstant.UNDER_REVIEW)) {
+
+                        throw new BusinessException(
+                                AdminErrorConstants.APPLICATION_CANCELLATION_NOT_ALLOWED);
+                    }
+
+                    throw new BusinessException(
+                            AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
+                });
+
+        // 10. Map the updated application.
+        final ApplicationReviewResponse response = mapApplicationToResponse(
+                updatedApplication);
+
+        LOGGER.info(
+                "Application cancelled. applicationNumber=[{}], "
+                        + "performedByUserNumber=[{}], previousStatus=[{}]",
+                updatedApplication.getApplicationNumber(),
+                performedByUserNumber,
+                currentStatus);
+
+        return new ServiceOutput<>(response);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Allows an authenticated applicant to voluntarily withdraw their own
+     * active onboarding application. The application status and review
+     * history are updated atomically.
+     * </p>
+     */
     @Override
+    @Transactional
     public IServiceOutput<ApplicationReviewResponse> withdrawApplication(
             final IServiceInput<ApplicationWithdrawalDTO> input) {
-        throw new UnsupportedOperationException("withdrawApplication() is not implemented yet.");
+
+        if (input == null || input.getServiceContext() == null || input.getInput() == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationWithdrawalDTO withdrawalDTO = input.getInput();
+
+        /*
+         * Resolve the applicant exclusively from the authenticated context.
+         * Never trust an applicant identity supplied by the request.
+         */
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || userProfile.getUserNumber() == null
+                || userProfile.getUserNumber().isBlank()) {
+
+            LOGGER.warn("Application withdrawal rejected because applicant identity is unavailable.");
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final String applicantUserNumber = userProfile.getUserNumber();
+        final String applicationNumber = normalizeOptionalValue(
+                withdrawalDTO.getApplicationNumber());
+
+        final String withdrawalReason = normalizeOptionalValue(
+                withdrawalDTO.getWithdrawalReason());
+
+        if (applicationNumber == null) {
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        /*
+         * Fetch only an active application record.
+         */
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                        .is(applicationNumber)
+                        .and(EntityFieldConstants.DELETED_FLAG)
+                        .is(RepositoryConstants.ACTIVE));
+
+        final ApplicationReviewEntity currentApplication = applicationReviewRepository
+                .findOne(applicationQuery)
+                .orElseThrow(() -> new BusinessException(
+                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+        /*
+         * Verify ownership before allowing the withdrawal.
+         * Return NOT_FOUND for a non-owner to avoid exposing another
+         * applicant's application information.
+         */
+        if (!applicantUserNumber.equals(currentApplication.getApplicantUserNumber())) {
+
+            LOGGER.warn(
+                    "Application withdrawal rejected because the applicant does not own the application. applicationNumber=[{}]",
+                    applicationNumber);
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        /*
+         * Only non-terminal applications can be withdrawn.
+         */
+        final ApplicationStatusConstant currentStatus = currentApplication.getApplicationStatus();
+
+        if (!currentApplication.isActiveApplication()
+                || (currentStatus != ApplicationStatusConstant.SUBMITTED
+                        && currentStatus != ApplicationStatusConstant.UNDER_REVIEW
+                        && currentStatus != ApplicationStatusConstant.NEEDS_CORRECTION)) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+        }
+
+        final LocalDateTime withdrawnAt = AppCalendar.getBusinessLocalDateTime();
+
+        /*
+         * Preserve the applicant's withdrawal reason in the lifecycle history.
+         */
+        final ApplicationReviewHistory reviewHistory = ApplicationReviewHistory.create(
+                ApplicationReviewActionConstant.WITHDRAWN,
+                applicantUserNumber,
+                withdrawnAt,
+                withdrawalReason);
+
+        /*
+         * Atomically transition from the status observed during the initial read.
+         */
+        final ApplicationStatusTransitionDTO transitionDTO = new ApplicationStatusTransitionDTO();
+
+        transitionDTO.setApplicationNumber(applicationNumber);
+        transitionDTO.setExpectedStatus(currentStatus);
+        transitionDTO.setTargetStatus(ApplicationStatusConstant.WITHDRAWN);
+        transitionDTO.setReviewHistory(reviewHistory);
+
+        final ApplicationReviewEntity updatedApplication = applicationReviewRepository
+                .transitionStatus(transitionDTO)
+                .orElseGet(() -> {
+
+                    /*
+                     * Re-read only to classify a failed transition.
+                     * Never perform a read-modify-save status update here.
+                     */
+                    final ApplicationReviewEntity latestApplication = applicationReviewRepository
+                            .findOne(applicationQuery)
+                            .orElseThrow(() -> new BusinessException(
+                                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+                    if (!applicantUserNumber.equals(
+                            latestApplication.getApplicantUserNumber())) {
+
+                        throw new BusinessException(
+                                AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+                    }
+
+                    if (!latestApplication.isActiveApplication()
+                            || latestApplication.getApplicationStatus() != currentStatus) {
+
+                        throw new BusinessException(
+                                AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
+                    }
+
+                    throw new BusinessException(
+                            AdminErrorConstants.APPLICATION_CONCURRENT_MODIFICATION);
+                });
+
+        final ApplicationReviewResponse response = mapApplicationToResponse(updatedApplication);
+
+        LOGGER.info(
+                "Application withdrawn successfully. applicationNumber=[{}], applicantUserNumber=[{}], previousStatus=[{}]",
+                updatedApplication.getApplicationNumber(),
+                applicantUserNumber,
+                currentStatus);
+
+        return new ServiceOutput<>(response);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Retrieves an application using its business application number.
+     * </p>
+     *
+     * <p>
+     * Access is permitted to:
+     * </p>
+     * <ul>
+     * <li>The applicant who owns the application.</li>
+     * <li>An authenticated user with the ADMIN role.</li>
+     * </ul>
+     *
+     * <p>
+     * Unauthorized callers receive the same not-found error as callers
+     * requesting a non-existent application, preventing application
+     * existence disclosure.
+     * </p>
+     */
     @Override
+    @Transactional(readOnly = true)
     public IServiceOutput<ApplicationReviewResponse> getApplicationByNumber(
             final IServiceInput<ApplicationNumberRequestDTO> input) {
-        throw new UnsupportedOperationException("getApplicationByNumber() is not implemented yet.");
+
+        // =========================================================================
+        // 1. Validate request and authenticated context
+        // =========================================================================
+
+        if (input == null
+                || input.getServiceContext() == null
+                || input.getInput() == null) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationNumberRequestDTO request = input.getInput();
+
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || isBlank(userProfile.getUserNumber())) {
+
+            LOGGER.warn(
+                    "Application retrieval rejected because authenticated identity is unavailable.");
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        final String currentUserNumber = userProfile.getUserNumber();
+
+        // =========================================================================
+        // 2. Validate application number
+        // =========================================================================
+
+        final String applicationNumber = normalizeOptionalValue(
+                request.getApplicationNumber());
+
+        if (applicationNumber == null) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        // =========================================================================
+        // 3. Retrieve the application
+        // =========================================================================
+
+        /*
+         * Only deleted applications are excluded.
+         *
+         * Historical applications must remain retrievable even when
+         * activeApplication is false.
+         */
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                        .is(applicationNumber)
+                        .and(EntityFieldConstants.DELETED_FLAG)
+                        .is(RepositoryConstants.ACTIVE));
+
+        final ApplicationReviewEntity application = applicationReviewRepository
+                .findOne(applicationQuery)
+                .orElseThrow(() -> new BusinessException(
+                        AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND));
+
+        // =========================================================================
+        // 4. Validate applicant ownership or Admin authorization
+        // =========================================================================
+
+        final boolean isApplicant = Objects.equals(
+                currentUserNumber,
+                application.getApplicantUserNumber());
+
+        final UserEntity userEntity = userProfile.getUserEntity();
+
+        final boolean isAdmin = userEntity != null
+                && userEntity.getRoles() != null
+                && userEntity.getRoles().contains(RoleType.ADMIN);
+
+        if (!isApplicant && !isAdmin) {
+
+            LOGGER.warn(
+                    "Application retrieval denied. applicationNumber=[{}], userNumber=[{}]",
+                    applicationNumber,
+                    currentUserNumber);
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        // =========================================================================
+        // 5. Map application to response
+        // =========================================================================
+
+        final ApplicationReviewResponse response = mapApplicationToResponse(
+                application);
+
+        LOGGER.info(
+                "Application retrieved successfully. applicationNumber=[{}], requestedBy=[{}], accessType=[{}]",
+                application.getApplicationNumber(),
+                currentUserNumber,
+                isAdmin && !isApplicant ? "ADMIN" : "APPLICANT");
+
+        return new ServiceOutput<>(response);
     }
 
     @Override
