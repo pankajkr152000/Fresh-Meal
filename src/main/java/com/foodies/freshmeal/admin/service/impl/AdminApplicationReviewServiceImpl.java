@@ -5,10 +5,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
@@ -35,6 +37,7 @@ import com.foodies.freshmeal.admin.entity.ApplicationReviewEntity;
 import com.foodies.freshmeal.admin.repo.IApplicationReviewRepository;
 import com.foodies.freshmeal.admin.service.IAdminApplicationReviewService;
 import com.foodies.freshmeal.admin.valueObject.ApplicationReviewHistory;
+import com.foodies.freshmeal.authentication.constants.AuthenticationErrorConstants;
 import com.foodies.freshmeal.common.constants.EntityFieldConstants;
 import com.foodies.freshmeal.common.constants.RepositoryConstants;
 import com.foodies.freshmeal.common.constants.RoleType;
@@ -1254,7 +1257,7 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
         if (!currentApplication.isActiveApplication()
                 || (currentStatus != ApplicationStatusConstant.SUBMITTED
                         && currentStatus != ApplicationStatusConstant.UNDER_REVIEW
-                        && currentStatus != ApplicationStatusConstant.NEEDS_CORRECTION)) {
+                /* && currentStatus != ApplicationStatusConstant.NEEDS_CORRECTION */)) {
 
             throw new BusinessException(
                     AdminErrorConstants.INVALID_APPLICATION_STATUS_TRANSITION);
@@ -1453,15 +1456,346 @@ public class AdminApplicationReviewServiceImpl implements IAdminApplicationRevie
         return new ServiceOutput<>(response);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Retrieves the authenticated applicant's non-deleted application history
+     * with optional application type, status and keyword filters.
+     * </p>
+     *
+     * <p>
+     * Applicant identity is always resolved from the authenticated service
+     * context. The request DTO cannot be used to access another applicant's
+     * applications.
+     * </p>
+     */
     @Override
+    @Transactional(readOnly = true)
     public IServiceOutput<ApplicationReviewPageResponse> getMyApplications(
             final IServiceInput<ApplicationReviewSearchDTO> input) {
-        throw new UnsupportedOperationException("getMyApplications() is not implemented yet.");
+
+        // 1. Validate the service input.
+        if (input == null
+                || input.getServiceContext() == null
+                || input.getInput() == null) {
+
+            throw new BusinessException(
+                    AdminErrorConstants.APPLICATION_REVIEW_NOT_FOUND);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationReviewSearchDTO searchDTO = input.getInput();
+
+        // 2. Resolve the authenticated applicant.
+        final String applicantUserNumber = resolveApplicantUserNumber(context);
+
+        // 3. Normalize pagination values.
+        // Page numbers are zero-based.
+        final int pageNumber = Math.max(0, searchDTO.getPageNumber());
+
+        // Default page size is 20; maximum page size is 100.
+        final int pageSize = searchDTO.getPageSize() <= 0
+                ? 20
+                : Math.min(searchDTO.getPageSize(), 100);
+
+        // 4. Build the applicant-scoped query.
+        final Query applicationQuery = Query.query(
+                Criteria.where(ApplicationReviewConstants.FIELD_APPLICANT_USER_NUMBER)
+                        .is(applicantUserNumber));
+
+        // 5. Apply optional application type filter.
+        if (searchDTO.getApplicationType() != null) {
+            applicationQuery.addCriteria(
+                    Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_TYPE)
+                            .is(searchDTO.getApplicationType()));
+        }
+
+        // 6. Apply optional application status filter.
+        if (searchDTO.getApplicationStatus() != null) {
+            applicationQuery.addCriteria(
+                    Criteria.where("applicationStatus")
+                            .is(searchDTO.getApplicationStatus()));
+        }
+
+        // 7. Apply optional keyword filter.
+        // Search is case-insensitive and matches application number or
+        // domain reference number.
+        final String searchKeyword = normalizeOptionalValue(
+                searchDTO.getSearchKeyword());
+
+        if (searchKeyword != null) {
+
+            final String escapedKeyword = Pattern.quote(searchKeyword);
+
+            applicationQuery.addCriteria(
+                    new Criteria().orOperator(
+                            Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                                    .regex(escapedKeyword, "i"),
+                            Criteria.where("domainReferenceNumber")
+                                    .regex(escapedKeyword, "i")));
+        }
+
+        // 8. Count all matching active applications before pagination.
+        final long totalElements = applicationReviewRepository.count(
+                applicationQuery);
+
+        // 9. Apply safe sorting.
+        final String sortField = resolveApplicationSortField(
+                searchDTO.getSortBy());
+
+        final Sort.Direction sortDirection = resolveApplicationSortDirection(
+                searchDTO.getSortDirection());
+
+        applicationQuery.with(
+                Sort.by(sortDirection, sortField));
+
+        // Add a deterministic secondary sort.
+        applicationQuery.with(
+                Sort.by(Sort.Direction.ASC, "_id"));
+
+        // 10. Apply pagination.
+        applicationQuery.skip((long) pageNumber * pageSize);
+        applicationQuery.limit(pageSize);
+
+        // 11. Retrieve the requested page.
+        final List<ApplicationReviewResponse> applications = applicationReviewRepository
+                .findAll(applicationQuery)
+                .stream()
+                .map(this::mapApplicationToResponse)
+                .collect(Collectors.toList());
+
+        // 12. Calculate pagination metadata.
+        final int totalPages = totalElements == 0
+                ? 0
+                : (int) Math.ceil((double) totalElements / pageSize);
+
+        final ApplicationReviewPageResponse response = new ApplicationReviewPageResponse();
+
+        response.setApplications(applications);
+        response.setPageNumber(pageNumber);
+        response.setPageSize(pageSize);
+        response.setTotalElements(totalElements);
+        response.setTotalPages(totalPages);
+        response.setHasPrevious(pageNumber > 0 && totalElements > 0);
+        response.setHasNext(pageNumber + 1 < totalPages);
+
+        LOGGER.info(
+                "Applicant applications retrieved. applicantUserNumber=[{}], "
+                        + "pageNumber=[{}], pageSize=[{}], totalElements=[{}]",
+                applicantUserNumber,
+                pageNumber,
+                pageSize,
+                totalElements);
+
+        return new ServiceOutput<>(response);
     }
 
+    /**
+     * Resolves an API-level application sort field to an approved MongoDB field.
+     *
+     * @param sortBy requested sort field
+     * @return approved MongoDB field
+     */
+    private String resolveApplicationSortField(final String sortBy) {
+
+        if (isBlank(sortBy)) {
+            return "submittedAt";
+        }
+
+        return switch (sortBy.trim()) {
+
+            case "applicationNumber" -> "applicationNumber";
+
+            case "applicationType" -> "applicationType";
+
+            case "applicationStatus" -> "applicationStatus";
+
+            case "submittedAt" -> "submittedAt";
+
+            case "decisionAt" -> "decisionAt";
+
+            default -> "submittedAt";
+        };
+    }
+
+    /**
+     * Resolves the requested application sort direction.
+     *
+     * @param sortDirection requested direction
+     * @return resolved sort direction
+     */
+    private Sort.Direction resolveApplicationSortDirection(
+            final String sortDirection) {
+
+        if (isBlank(sortDirection)) {
+            return Sort.Direction.DESC;
+        }
+
+        return switch (sortDirection.trim().toUpperCase(Locale.ROOT)) {
+
+            case "ASC" -> Sort.Direction.ASC;
+
+            case "DESC" -> Sort.Direction.DESC;
+
+            default -> Sort.Direction.DESC;
+        };
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>
+     * Retrieves onboarding applications across all applicants.
+     * Access is restricted to authenticated users having the ADMIN role.
+     * </p>
+     *
+     * <p>
+     * Supports optional application type, status and keyword filters,
+     * together with pagination and sorting.
+     * </p>
+     */
     @Override
+    @Transactional(readOnly = true)
     public IServiceOutput<ApplicationReviewPageResponse> getApplications(
             final IServiceInput<ApplicationReviewSearchDTO> input) {
-        throw new UnsupportedOperationException("getApplications() is not implemented yet.");
+
+        // 1. Validate service input.
+        if (input == null
+                || input.getServiceContext() == null
+                || input.getInput() == null) {
+
+            throw new BusinessException(
+                    AuthenticationErrorConstants.AUTHORIZATION_FAILED);
+        }
+
+        final IServiceContext context = input.getServiceContext();
+        final ApplicationReviewSearchDTO searchDTO = input.getInput();
+
+        // 2. Validate Admin authorization.
+        final UserProfile userProfile = context.getUserProfile();
+
+        if (userProfile == null
+                || userProfile.getUserEntity() == null
+                || userProfile.getUserNumber() == null
+                || userProfile.getUserNumber().isBlank()) {
+
+            LOGGER.warn("Application listing rejected because authenticated Admin context is unavailable.");
+
+            throw new BusinessException(
+                    AuthenticationErrorConstants.AUTHORIZATION_FAILED);
+        }
+
+        final List<RoleType> roles = userProfile.getUserEntity().getRoles();
+
+        if (roles == null || !roles.contains(RoleType.ADMIN)) {
+
+            LOGGER.warn(
+                    "Application listing access denied. userNumber=[{}]",
+                    userProfile.getUserNumber());
+
+            throw new BusinessException(
+                    AuthenticationErrorConstants.AUTHORIZATION_FAILED);
+        }
+
+        final String adminUserNumber = userProfile.getUserNumber();
+
+        // 3. Normalize pagination.
+        final int pageNumber = Math.max(0, searchDTO.getPageNumber());
+
+        final int pageSize = searchDTO.getPageSize() <= 0
+                ? 20
+                : Math.min(searchDTO.getPageSize(), 100);
+
+        // 4. Build the base query.
+        // No applicant restriction is applied because this is an Admin operation.
+        // findAll(Query) and count(Query) automatically exclude soft-deleted records.
+        final Query applicationQuery = new Query();
+
+        // 5. Apply application type filter.
+        if (searchDTO.getApplicationType() != null) {
+
+            applicationQuery.addCriteria(
+                    Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_TYPE)
+                            .is(searchDTO.getApplicationType()));
+        }
+
+        // 6. Apply application status filter.
+        if (searchDTO.getApplicationStatus() != null) {
+
+            applicationQuery.addCriteria(
+                    Criteria.where("applicationStatus")
+                            .is(searchDTO.getApplicationStatus()));
+        }
+
+        // 7. Apply keyword filter.
+        final String searchKeyword = normalizeOptionalValue(
+                searchDTO.getSearchKeyword());
+
+        if (searchKeyword != null) {
+
+            final String escapedKeyword = Pattern.quote(searchKeyword);
+
+            applicationQuery.addCriteria(
+                    new Criteria().orOperator(
+                            Criteria.where(ApplicationReviewConstants.FIELD_APPLICATION_NUMBER)
+                                    .regex(escapedKeyword, "i"),
+                            Criteria.where("domainReferenceNumber")
+                                    .regex(escapedKeyword, "i")));
+        }
+
+        // 8. Count matching applications before pagination.
+        final long totalElements = applicationReviewRepository.count(
+                applicationQuery);
+
+        // 9. Apply safe sorting.
+        final String sortField = resolveApplicationSortField(
+                searchDTO.getSortBy());
+
+        final Sort.Direction sortDirection = resolveApplicationSortDirection(
+                searchDTO.getSortDirection());
+
+        applicationQuery.with(
+                Sort.by(sortDirection, sortField));
+
+        // Deterministic secondary sorting.
+        applicationQuery.with(
+                Sort.by(Sort.Direction.ASC, "_id"));
+
+        // 10. Apply pagination.
+        applicationQuery.skip((long) pageNumber * pageSize);
+        applicationQuery.limit(pageSize);
+
+        // 11. Retrieve and map applications.
+        final List<ApplicationReviewResponse> applications = applicationReviewRepository
+                .findAll(applicationQuery)
+                .stream()
+                .map(this::mapApplicationToResponse)
+                .collect(Collectors.toList());
+
+        // 12. Build pagination metadata.
+        final int totalPages = totalElements == 0
+                ? 0
+                : (int) Math.ceil((double) totalElements / pageSize);
+
+        final ApplicationReviewPageResponse response = new ApplicationReviewPageResponse();
+
+        response.setApplications(applications);
+        response.setPageNumber(pageNumber);
+        response.setPageSize(pageSize);
+        response.setTotalElements(totalElements);
+        response.setTotalPages(totalPages);
+        response.setHasPrevious(pageNumber > 0 && totalElements > 0);
+        response.setHasNext(pageNumber + 1 < totalPages);
+
+        LOGGER.info(
+                "Admin application listing completed. adminUserNumber=[{}], "
+                        + "pageNumber=[{}], pageSize=[{}], totalElements=[{}]",
+                adminUserNumber,
+                pageNumber,
+                pageSize,
+                totalElements);
+
+        return new ServiceOutput<>(response);
     }
 }

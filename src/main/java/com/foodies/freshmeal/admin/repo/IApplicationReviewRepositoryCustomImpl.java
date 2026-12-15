@@ -82,6 +82,13 @@ public class IApplicationReviewRepositoryCustomImpl
                 transitionDTO.getReviewHistory(),
                 "Review history must not be null.");
 
+        if (!expectedStatus.canTransitionTo(targetStatus)) {
+            throw new IllegalArgumentException(
+                    String.format("Invalid status transition from %s to %s.",
+                            expectedStatus,
+                            targetStatus));
+        }
+
         /*
          * Match only the active application whose current status is the
          * expected status.

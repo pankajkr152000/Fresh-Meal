@@ -56,20 +56,15 @@ public enum ApplicationStatusConstant implements IDisplayOption {
 
             case UNDER_REVIEW -> Collections.unmodifiableSet(
                     EnumSet.of(
-                            NEEDS_CORRECTION,
                             APPROVED,
                             REJECTED,
                             WITHDRAWN,
                             CANCELLED));
 
-            case NEEDS_CORRECTION -> Collections.unmodifiableSet(
-                    EnumSet.of(
-                            UNDER_REVIEW,
-                            WITHDRAWN,
-                            CANCELLED));
-
             case APPROVED, REJECTED, WITHDRAWN, CANCELLED ->
                 Collections.emptySet();
+
+            default -> Collections.emptySet();
         };
     }
 
