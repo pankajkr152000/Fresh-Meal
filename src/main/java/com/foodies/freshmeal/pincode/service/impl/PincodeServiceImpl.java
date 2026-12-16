@@ -1,3 +1,4 @@
+
 package com.foodies.freshmeal.pincode.service.impl;
 
 import org.springframework.stereotype.Service;
@@ -9,7 +10,6 @@ import com.foodies.freshmeal.pincode.client.PincodeApiClient;
 import com.foodies.freshmeal.pincode.dto.PincodeApiData;
 import com.foodies.freshmeal.pincode.dto.PincodeApiResponse;
 import com.foodies.freshmeal.pincode.dto.PincodeLookupRequest;
-import com.foodies.freshmeal.pincode.dto.PincodePostOffice;
 import com.foodies.freshmeal.pincode.service.IPincodeService;
 import com.foodies.freshmeal.pincode.valueObject.PincodeDetails;
 
@@ -18,10 +18,13 @@ import com.foodies.freshmeal.pincode.valueObject.PincodeDetails;
  * Pincode Service Implementation
  * =============================================================================
  *
- * Responsibilities ---------------- • Validate the supplied pincode. • Call the
- * external pincode API through PincodeApiClient. • Validate the external API
- * response. • Extract the required location information. • Convert the external
- * response into FreshMeal's PincodeDetails.
+ * Responsibilities
+ * ----------------
+ * - Validate the supplied pincode.
+ * - Fetch pincode details through PincodeApiClient.
+ * - Validate the external API response.
+ * - Extract the required location information.
+ * - Convert the external response into FreshMeal's PincodeDetails.
  *
  * The service does not expose external API DTOs to the controller or other
  * application modules.
@@ -30,54 +33,68 @@ import com.foodies.freshmeal.pincode.valueObject.PincodeDetails;
 @Service
 public class PincodeServiceImpl implements IPincodeService {
 
-	private final PincodeApiClient pincodeApiClient;
+    private final PincodeApiClient pincodeApiClient;
 
-	public PincodeServiceImpl(PincodeApiClient pincodeApiClient) {
-		this.pincodeApiClient = pincodeApiClient;
-	}
+    public PincodeServiceImpl(final PincodeApiClient pincodeApiClient) {
+        this.pincodeApiClient = pincodeApiClient;
+    }
 
-	@Override
-	public IServiceOutput<PincodeDetails> getPincodeDetails(IServiceInput<PincodeLookupRequest> request) {
+    @Override
+    public IServiceOutput<PincodeDetails> getPincodeDetails(
+            final IServiceInput<PincodeLookupRequest> request) {
 
-		PincodeLookupRequest pincodeRequest = request.getInput();
+        PincodeLookupRequest pincodeRequest = request.getInput();
 
-		validatePincode(pincodeRequest);
+        validatePincode(pincodeRequest);
 
-		PincodeApiResponse response = pincodeApiClient.getPincodeDetails(pincodeRequest.pincode());
+        PincodeApiResponse response = pincodeApiClient.getPincodeDetails(pincodeRequest.pincode());
 
-		if (response == null || !Boolean.TRUE.equals(response.getSuccess()) || response.getData() == null
-				|| response.getData().getPostOffices() == null || response.getData().getPostOffices().isEmpty()) {
+        if (response == null || response.getData() == null) {
+            throw new IllegalStateException(
+                    "No details found for pincode: " + pincodeRequest.pincode());
+        }
 
-			throw new IllegalStateException("No details found for pincode : " + pincodeRequest.pincode());
+        PincodeApiData pincodeData = response.getData();
 
-		}
+        if (pincodeData.getPincode() == null
+                || !pincodeRequest.pincode().equals(pincodeData.getPincode())
+                || pincodeData.getDistrict() == null
+                || pincodeData.getState() == null
+                || pincodeData.getOffices() == null
+                || pincodeData.getOffices().isEmpty()) {
 
-		PincodeApiData pincodeData = response.getData();
+            throw new IllegalStateException(
+                    "Invalid pincode response received for pincode: "
+                            + pincodeRequest.pincode());
+        }
 
-		PincodePostOffice postOffice = pincodeData.getPostOffices().get(0);
+        PincodeDetails output = new PincodeDetails(
+                pincodeData.getPincode(),
+                "India",
+                pincodeData.getState(),
+                pincodeData.getDistrict());
 
-		PincodeDetails output = new PincodeDetails(pincodeData.getPincode(), "India", postOffice.getState(), postOffice.getDistrict());
+        return new ServiceOutput<>(output);
+    }
 
-		return new ServiceOutput<>(output);
-	}
+    /**
+     * Validates the supplied pincode.
+     *
+     * @param request pincode lookup request
+     */
+    private void validatePincode(final PincodeLookupRequest request) {
 
-	/**
-	 * Validates the supplied pincode.
-	 *
-	 * @param request pincode lookup request
-	 */
-	private void validatePincode(PincodeLookupRequest request) {
+        if (request == null || request.pincode() == null) {
+            throw new IllegalArgumentException("Pincode must not be null");
+        }
 
-		if (request == null || request.pincode() == null) {
-			throw new IllegalArgumentException("Pincode must not be null");
-		}
+        if (request.pincode().isBlank()) {
+            throw new IllegalArgumentException("Pincode must not be empty");
+        }
 
-		if (request.pincode().isBlank()) {
-			throw new IllegalArgumentException("Pincode must not be empty");
-		}
-
-		if (!request.pincode().matches("\\d{6}")) {
-			throw new IllegalArgumentException("Pincode must contain exactly 6 digits");
-		}
-	}
+        if (!request.pincode().matches("\\d{6}")) {
+            throw new IllegalArgumentException(
+                    "Pincode must contain exactly 6 digits");
+        }
+    }
 }

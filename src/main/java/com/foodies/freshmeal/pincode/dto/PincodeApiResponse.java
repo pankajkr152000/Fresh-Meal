@@ -1,4 +1,7 @@
+
 package com.foodies.freshmeal.pincode.dto;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -14,17 +17,18 @@ import lombok.Setter;
  * -------
  * Represents the top-level response received from the external pincode API.
  *
- * The external API returns the actual pincode information inside the "data"
- * object. Therefore, data is represented by PincodeApiData rather than a List.
+ * The response contains the actual pincode information inside the "data"
+ * object and source information inside the "meta" object.
+ *
+ * This DTO belongs exclusively to the external API integration layer.
  * =============================================================================
  */
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class PincodeApiResponse {
-
-    private Boolean success;
 
     private PincodeApiData data;
 
