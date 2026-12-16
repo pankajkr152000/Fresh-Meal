@@ -150,7 +150,21 @@ public enum ActionType implements IDisplayOption {
     REMOVE_CART_ITEM("Remove Cart Item"),
     CLEAR_CART("Clear Cart"),
     READ_ACTIVE_CART("Read Active Cart"),
-    READ_CART_SUMMARY("Read Cart Summary");
+    READ_CART_SUMMARY("Read Cart Summary"),
+
+    // =========================================================================
+    // Admin Application Review Operations
+    // =========================================================================
+
+    SUBMIT_APPLICATION("Submit Application"),
+    VIEW_MY_APPLICATIONS("View My Applications"),
+    VIEW_APPLICATION("View Application"),
+    SEARCH_APPLICATIONS("Search Applications"),
+    START_APPLICATION_REVIEW("Start Application Review"),
+    APPROVE_APPLICATION("Approve Application"),
+    REJECT_APPLICATION("Reject Application"),
+    WITHDRAW_APPLICATION("Withdraw Application"),
+    CANCEL_APPLICATION("Cancel Application"),;
 
     /**
      * Display name.

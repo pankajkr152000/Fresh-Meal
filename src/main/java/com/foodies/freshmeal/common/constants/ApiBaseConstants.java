@@ -27,5 +27,9 @@ public class ApiBaseConstants {
      * Authentication module base URL.
      */
     public static final String AUTHENTICATION_BASE_URL = "/api/auth";
+    /**
+     * Admin module base URL.
+     */
+    public static final String ADMIN_BASE_URL = "/api/admin";
 
 }

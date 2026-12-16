@@ -20,7 +20,8 @@ public enum ModuleType implements IDisplayOption {
     NOTIFICATION("Notification"),
     AUTHENTICATION("Authentication"),
     AUTHORIZATION("Authorization"),
-    DELIVERY_PARTNER("Delivery Partner");
+    DELIVERY_PARTNER("Delivery Partner"),
+    ADMIN("Admin"),;
 
     private final String displayName;
 
